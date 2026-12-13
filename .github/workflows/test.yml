@@ -74,10 +74,17 @@ jobs:
           xcrun simctl boot "$udid" || true
           xcrun simctl bootstatus "$udid" -b
           xcrun simctl install "$udid" build/Build/Products/Debug-iphonesimulator/EngineTest.app
-          set +e
-          xcrun simctl launch --console-pty --terminate-running-process "$udid" io.github.ganaxyy.enginetest 2>&1 | tee run.log
-          set -e
-          grep -q "TEST OK" run.log
+          # --console-pty keeps going after the app exits, so watch the log for the verdict instead.
+          xcrun simctl launch --console-pty --terminate-running-process "$udid" io.github.ganaxyy.enginetest > run.log 2>&1 &
+          for _ in $(seq 1 1500); do
+            if grep -qE "^TEST (OK|FAILED)" run.log; then break; fi
+            sleep 1
+          done
+          sleep 2
+          xcrun simctl terminate "$udid" io.github.ganaxyy.enginetest || true
+          kill %1 2>/dev/null || true
+          grep -E "^\[test|^TEST|^GRAPHICS" run.log || true
+          grep -q "^TEST OK" run.log
 
       - uses: actions/upload-artifact@v4
         if: always()
