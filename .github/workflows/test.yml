@@ -56,6 +56,7 @@ jobs:
 
       - name: Run it in the simulator
         working-directory: test-app
+        timeout-minutes: 30
         env:
           SIMCTL_CHILD_TEST_EXTENSION: ${{ github.event.inputs.extension || 'eu.kanade.tachiyomi.extension.all.mangadex' }}
           SIMCTL_CHILD_TEST_LANG: ${{ github.event.inputs.lang || 'en' }}

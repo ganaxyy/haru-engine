@@ -8,6 +8,7 @@
 //   native complete(long requestId, byte[] response), emit(byte[] event),
 //          fetch(long id, byte[] meta, byte[] body), fetchCancel(long id)   registered here
 #include "haru_jvm.h"
+#include "haru_graphics.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -215,6 +216,10 @@ static void *boot_thread(void *argument) {
         (*vm)->DetachCurrentThread(vm);
         return NULL;
     }
+
+    // Images for extensions (BitmapFactory, Canvas) on CoreGraphics; without it they have none.
+    int graphics = haru_graphics_register(env);
+    if (graphics != 0 && callbacks.log) callbacks.log("Native graphics not registered; image-editing extensions may fail.");
 
     jmethodID start = (*env)->GetStaticMethodID(env, bridge, "start", "([B)Ljava/lang/String;");
     call_method = (*env)->GetStaticMethodID(env, bridge, "call", "(J[B)V");

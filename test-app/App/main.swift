@@ -10,8 +10,10 @@ let repoURL = ProcessInfo.processInfo.environment["TEST_REPO"] ?? "https://raw.g
 let extensionPkg = ProcessInfo.processInfo.environment["TEST_EXTENSION"] ?? "eu.kanade.tachiyomi.extension.all.mangadex"
 let sourceLang = ProcessInfo.processInfo.environment["TEST_LANG"] ?? "en"
 
+let testStart = Date()
+
 func say(_ text: String) {
-    print("[test] \(text)")
+    print(String(format: "[test %7.1f] ", Date().timeIntervalSince(testStart)) + text)
 }
 
 func fail(_ text: String) -> Never {
@@ -26,6 +28,7 @@ func seconds(since start: Date) -> String {
 
 @discardableResult
 func step<T>(_ name: String, _ body: () async throws -> T) async -> T {
+    say("\(name)...")
     let start = Date()
     do {
         let value = try await body()
@@ -45,6 +48,12 @@ func footprintMB() -> Double {
         }
     }
     return result == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : -1
+}
+
+// A stuck step fails the run instead of holding the simulator until the job limit.
+let watchdogMinutes = Double(ProcessInfo.processInfo.environment["TEST_TIMEOUT_MINUTES"] ?? "") ?? 20
+DispatchQueue.global().asyncAfter(deadline: .now() + watchdogMinutes * 60) {
+    fail("timed out after \(Int(watchdogMinutes)) minutes")
 }
 
 func runTest() async -> Never {
@@ -69,6 +78,8 @@ func runTest() async -> Never {
         "-Djava.awt.headless=true",
         "-Dfile.encoding=UTF-8",
         "-Djava.home=\(home.path)",
+        // debug.* self-tests (graphics conformance below).
+        "-Doneechan.diagnostics=true",
     ]
     if let text = try? String(contentsOf: home.appending(path: "lib/oneechan-jvm.options"), encoding: .utf8) {
         for raw in text.split(whereSeparator: \.isNewline) {
@@ -94,7 +105,7 @@ func runTest() async -> Never {
         }
     }
 
-    say("memory before boot: \(Int(footprintMB())) MB")
+    say("memory before boot: \(Int(footprintMB())) MB; booting")
     let bootStart = Date()
     if let problem = core.start(options: options, config: config) {
         fail("boot: \(problem)")
@@ -104,6 +115,16 @@ func runTest() async -> Never {
     let hello = await step("host.hello") { try await core.call("host.hello") as? [String: Any] ?? [:] }
     say("  jvm \(hello["jvm"] ?? "?"), host \(hello["hostVersion"] ?? "?"), extension lib \(hello["libVersionMin"] ?? "?")-\(hello["libVersionMax"] ?? "?")")
     await step("host.init") { try await core.call("host.init", params: ["nativeNet": true]) }
+
+    // android.graphics on the app's CoreGraphics backend (haru_graphics.c), checked by the host's own suite.
+    let graphics = await step("debug.graphicsSelfTest") { try await core.call("debug.graphicsSelfTest") as? [String: Any] ?? [:] }
+    say("  backend \(graphics["backend"] ?? "?"), native \(graphics["nativeAvailable"] ?? "?"): \(graphics["summary"] ?? "")")
+    var graphicsFailures = 0
+    for result in graphics["results"] as? [[String: Any]] ?? [] where result["passed"] as? Bool == false && result["skipped"] as? Bool != true {
+        graphicsFailures += 1
+        say("  graphics FAIL \(result["name"] ?? "?"): \(result["detail"] ?? "")")
+    }
+    if graphics["backend"] as? String != "native" { graphicsFailures += 1000 }
 
     await step("repo.add") { try await core.call("repo.add", params: ["url": repoURL]) }
     let available = await step("ext.listAvailable") {
@@ -190,6 +211,7 @@ func runTest() async -> Never {
     }
 
     say("memory at the end: \(Int(footprintMB())) MB")
+    print(graphicsFailures == 0 ? "GRAPHICS OK" : "GRAPHICS FAILED (\(graphicsFailures))")
     print("TEST OK")
     exit(0)
 }

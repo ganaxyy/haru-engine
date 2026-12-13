@@ -25,7 +25,7 @@ targets:
         SWIFT_STRICT_CONCURRENCY: minimal
         SWIFT_OBJC_BRIDGING_HEADER: App/Native/Bridging-Header.h
         HEADER_SEARCH_PATHS: $(inherited) $(HARU_ENGINE_HEADERS)
-        OTHER_LDFLAGS: $(inherited) $(HARU_ENGINE_LDFLAGS)
+        OTHER_LDFLAGS: $(inherited) $(HARU_ENGINE_LDFLAGS) -framework CoreText -framework ImageIO -framework CoreGraphics
         DEAD_CODE_STRIPPING: "NO"
         # The engine must be in the executable itself (its MH_EXECUTE check), not in a debug dylib.
         ENABLE_DEBUG_DYLIB: "NO"
