@@ -29,6 +29,9 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Install build tools
+        run: brew install autoconf cmake
+
       - name: Fetch the runtime source at the pinned commit
         run: |
           git init -q runtime
