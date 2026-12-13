@@ -1,0 +1,127 @@
+name: Build engine
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+env:
+  RUNTIME_REPO: https://github.com/leros1337/oneechan-runtime.git
+  # fix(jvm-ios): leave crash signals to iOS with -Xrs:sync (2026-10-28)
+  RUNTIME_COMMIT: 4a414a02df2db4d678f2c92261688399add63a7d
+
+jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Fetch the runtime source at the pinned commit
+        run: |
+          git init -q runtime
+          cd runtime
+          git remote add origin "$RUNTIME_REPO"
+          git fetch -q --depth 1 origin "$RUNTIME_COMMIT"
+          git checkout -q --detach FETCH_HEAD
+          git submodule update --init --recursive
+          git log -1 --format='runtime: %H %s'
+          git submodule status
+
+      - name: Restore the build tree
+        uses: actions/cache/restore@v4
+        with:
+          path: runtime/jvm-ios/work
+          key: openj9-ios-${{ env.RUNTIME_COMMIT }}-${{ github.run_id }}
+          restore-keys: openj9-ios-${{ env.RUNTIME_COMMIT }}-
+
+      - name: Fetch OpenJ9, OMR and the JDK 21 class library
+        run: runtime/jvm-ios/fetch-openj9.sh
+
+      - name: Use Semeru 21 to pack the runtime image
+        # jlink-ios.sh packs jmods with the macOS OpenJ9 build of the same release. IBM Semeru 21.0.12.15
+        # is that release (OpenJ9 0.61.0, JDK 21.0.12), and jlink only needs the same feature release, so
+        # it stands in for the hour-long macOS build.
+        run: |
+          W="$PWD/runtime/jvm-ios/work"
+          D="$W/openj9-jdk21/build/macosx-aarch64-openj9-release/images"
+          mkdir -p "$D"
+          [ -e "$D/jdk" ] || ln -s "$W/semeru21/Contents/Home" "$D/jdk"
+          "$D/jdk/bin/java" -version
+          "$D/jdk/bin/jlink" --version
+
+      - name: Build OpenJ9 for iOS (device, interpreter only)
+        env:
+          JOBS: '4'
+        run: runtime/jvm-ios/build-openj9-ios.sh iphoneos
+
+      - name: Package the runtime and the extension host
+        env:
+          EMBEDDED_DIR: ${{ github.workspace }}/embedded
+        run: runtime/jvm-ios/package.sh
+
+      - name: Save the build tree
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: runtime/jvm-ios/work
+          key: openj9-ios-${{ env.RUNTIME_COMMIT }}-${{ github.run_id }}
+
+      - name: Show build failure logs
+        if: failure()
+        run: |
+          for f in runtime/jvm-ios/work/openj9-jdk21/build/*/make-support/failure-logs/*; do
+            [ -f "$f" ] || continue
+            echo "::group::$f"; tail -n 80 "$f"; echo "::endgroup::"
+          done
+          tail -n 60 runtime/jvm-ios/work/openj9-jdk21/build/*/config.log 2>/dev/null || true
+
+      - name: Assemble the engine bundle
+        run: |
+          B=runtime/jvm-ios/work/openj9-jdk21/build/ios-aarch64-openj9-release
+          P=runtime/jvm-ios/work/openj9-ios/iphoneos/prelinked
+          OUT=dist/haru-engine
+          mkdir -p "$OUT/lib" "$OUT/include"
+          cp "$P/libopenj9.a" "$OUT/lib/"
+          cp "$B/support/modules_include/java.base/jni.h" "$OUT/include/"
+          cp "$B/support/modules_include/java.base/darwin/jni_md.h" "$OUT/include/"
+          cp -R embedded/jre embedded/host embedded/licenses "$OUT/"
+          # The archive path becomes relative to the bundle.
+          sed -E 's#[^ ]*/libopenj9\.a#lib/libopenj9.a#' "$P/link-flags.txt" > "$OUT/link-flags.txt"
+          cp embedded/jvm.xcconfig "$OUT/jvm.xcconfig.orig"
+          {
+            echo "oneechan-runtime $RUNTIME_COMMIT"
+            git -C runtime submodule status
+            echo "xcode $(xcodebuild -version | head -1)"
+            echo "built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > "$OUT/VERSION"
+          cat "$OUT/link-flags.txt" "$OUT/VERSION"
+          du -sh "$OUT"/*
+          tar -czf dist/haru-engine-ios-arm64.tar.gz -C dist haru-engine
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: haru-engine-ios-arm64
+          path: dist/haru-engine-ios-arm64.tar.gz
+
+      - name: Publish a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="engine-${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" dist/haru-engine-ios-arm64.tar.gz \
+            --title "Engine build ${GITHUB_RUN_NUMBER}" \
+            --notes "OpenJ9 0.61.0 (interpreter only) with the OpenJDK 21 class library and the oneechan extension host, built for iOS arm64 from oneechan-runtime ${RUNTIME_COMMIT}."
