@@ -27,6 +27,8 @@ targets:
         HEADER_SEARCH_PATHS: $(inherited) $(HARU_ENGINE_HEADERS)
         OTHER_LDFLAGS: $(inherited) $(HARU_ENGINE_LDFLAGS)
         DEAD_CODE_STRIPPING: "NO"
+        # The engine must be in the executable itself (its MH_EXECUTE check), not in a debug dylib.
+        ENABLE_DEBUG_DYLIB: "NO"
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGN_STYLE: Manual
         GENERATE_INFOPLIST_FILE: "YES"
