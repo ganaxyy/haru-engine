@@ -11,7 +11,7 @@ fetched from its original location at a pinned commit:
 | OpenJDK 21 class library | github.com/ibmruntimes/openj9-openjdk-jdk21 | GPL-2.0 with Classpath Exception |
 | Suwayomi's Android compatibility layer (inside the host) | github.com/Suwayomi/Suwayomi-Server | MPL-2.0 |
 
-Each run of `.github/workflows/build.yml` publishes a release with `haru-engine-ios-arm64.tar.gz`:
+Each run of `.github/workflows/build.yml` publishes a release with `haru-engine-ios-arm64.tar.gz` (iPhone) and `haru-engine-iossim-arm64.tar.gz` (Apple silicon simulator), each laid out as:
 
 | Path | Content |
 |---|---|

@@ -15,6 +15,17 @@ env:
 
 jobs:
   ios:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: iphoneos
+            conf: ios-aarch64-openj9-release
+            bundle: haru-engine-ios-arm64
+          - platform: iphonesimulator
+            conf: iossim-aarch64-openj9-release
+            bundle: haru-engine-iossim-arm64
+    name: ${{ matrix.platform }}
     runs-on: macos-latest
     timeout-minutes: 360
     steps:
@@ -47,8 +58,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: runtime/jvm-ios/work
-          key: openj9-ios-${{ env.RUNTIME_COMMIT }}-${{ github.run_id }}
-          restore-keys: openj9-ios-${{ env.RUNTIME_COMMIT }}-
+          key: openj9-${{ matrix.platform }}-${{ env.RUNTIME_COMMIT }}-${{ github.run_id }}
+          restore-keys: |
+            openj9-${{ matrix.platform }}-${{ env.RUNTIME_COMMIT }}-
+            openj9-ios-${{ env.RUNTIME_COMMIT }}-
 
       - name: Fetch OpenJ9, OMR and the JDK 21 class library
         run: runtime/jvm-ios/fetch-openj9.sh
@@ -65,10 +78,10 @@ jobs:
           "$D/jdk/bin/java" -version
           "$D/jdk/bin/jlink" --version
 
-      - name: Build OpenJ9 for iOS (device, interpreter only)
+      - name: Build OpenJ9 for iOS (interpreter only)
         env:
           JOBS: '4'
-        run: runtime/jvm-ios/build-openj9-ios.sh iphoneos
+        run: runtime/jvm-ios/build-openj9-ios.sh ${{ matrix.platform }}
 
       - name: Package the runtime and the extension host
         env:
@@ -80,7 +93,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: runtime/jvm-ios/work
-          key: openj9-ios-${{ env.RUNTIME_COMMIT }}-${{ github.run_id }}
+          key: openj9-${{ matrix.platform }}-${{ env.RUNTIME_COMMIT }}-${{ github.run_id }}
 
       - name: Show build failure logs
         if: failure()
@@ -93,8 +106,8 @@ jobs:
 
       - name: Assemble the engine bundle
         run: |
-          B=runtime/jvm-ios/work/openj9-jdk21/build/ios-aarch64-openj9-release
-          P=runtime/jvm-ios/work/openj9-ios/iphoneos/prelinked
+          B=runtime/jvm-ios/work/openj9-jdk21/build/${{ matrix.conf }}
+          P=runtime/jvm-ios/work/openj9-ios/${{ matrix.platform }}/prelinked
           OUT=dist/haru-engine
           mkdir -p "$OUT/lib" "$OUT/include"
           cp "$P/libopenj9.a" "$OUT/lib/"
@@ -107,24 +120,35 @@ jobs:
           {
             echo "oneechan-runtime $RUNTIME_COMMIT"
             git -C runtime submodule status
-            echo "xcode $(xcodebuild -version | head -1)"
+            echo "platform ${{ matrix.platform }}"
+            echo "xcode $(xcodebuild -version 2>/dev/null | sed -n 1p)"
             echo "built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } > "$OUT/VERSION"
           cat "$OUT/link-flags.txt" "$OUT/VERSION"
           du -sh "$OUT"/*
-          tar -czf dist/haru-engine-ios-arm64.tar.gz -C dist haru-engine
+          tar -czf dist/${{ matrix.bundle }}.tar.gz -C dist haru-engine
           ls -l dist
 
       - uses: actions/upload-artifact@v4
         with:
-          name: haru-engine-ios-arm64
-          path: dist/haru-engine-ios-arm64.tar.gz
+          name: ${{ matrix.bundle }}
+          path: dist/${{ matrix.bundle }}.tar.gz
+
+  release:
+    needs: ios
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
 
       - name: Publish a release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          ls -l dist
           tag="engine-${GITHUB_RUN_NUMBER}"
-          gh release create "$tag" dist/haru-engine-ios-arm64.tar.gz \
+          gh release create "$tag" dist/*.tar.gz --repo "$GITHUB_REPOSITORY" \
             --title "Engine build ${GITHUB_RUN_NUMBER}" \
             --notes "OpenJ9 0.61.0 (interpreter only) with the OpenJDK 21 class library and the oneechan extension host, built for iOS arm64 from oneechan-runtime ${RUNTIME_COMMIT}."
