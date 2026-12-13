@@ -177,18 +177,40 @@ static inline uint32_t unpremultiplied_argb(const uint8_t *p) {
     return (a << 24) | (r << 16) | (g << 8) | b;
 }
 
+static inline uint32_t mul255(uint32_t a, uint32_t b) {
+    uint32_t p = a * b + 128;
+    return (p + (p >> 8)) >> 8;
+}
+
+static inline uint8_t expand5(uint32_t v) { v >>= 3; return (uint8_t)((v << 3) | (v >> 2)); }
+static inline uint8_t expand6(uint32_t v) { v >>= 2; return (uint8_t)((v << 2) | (v >> 4)); }
+
 static inline void store_premultiplied(uint8_t *p, uint32_t argb, int format) {
     uint32_t a = argb >> 24, r = (argb >> 16) & 0xff, g = (argb >> 8) & 0xff, b = argb & 0xff;
     if (format == FORMAT_RGB_565) {
         a = 255;
-        r = (r >> 3) * 255 / 31; g = (g >> 2) * 255 / 63; b = (b >> 3) * 255 / 31;
+        r = expand5(r); g = expand6(g); b = expand5(b);
     } else if (format == FORMAT_ALPHA_8) {
         r = g = b = 0;
     }
     if (a != 255) {
-        r = (r * a + 127) / 255; g = (g * a + 127) / 255; b = (b * a + 127) / 255;
+        r = mul255(r, a); g = mul255(g, a); b = mul255(b, a);
     }
     p[0] = (uint8_t)r; p[1] = (uint8_t)g; p[2] = (uint8_t)b; p[3] = (uint8_t)a;
+}
+
+/// After drawing: what the bitmap's format can hold (565 quantized and opaque, ALPHA_8 alpha only).
+static void conform_to_format(HaruBitmap *bitmap) {
+    size_t count = (size_t)bitmap->width * (size_t)bitmap->height;
+    uint8_t *p = bitmap->pixels;
+    if (bitmap->format == FORMAT_RGB_565) {
+        for (size_t i = 0; i < count; i++, p += 4) {
+            uint32_t argb = unpremultiplied_argb(p);
+            p[0] = expand5((argb >> 16) & 0xff); p[1] = expand6((argb >> 8) & 0xff); p[2] = expand5(argb & 0xff); p[3] = 255;
+        }
+    } else if (bitmap->format == FORMAT_ALPHA_8) {
+        for (size_t i = 0; i < count; i++, p += 4) p[0] = p[1] = p[2] = 0;
+    }
 }
 
 static uint16_t half_from_float(float value) {
@@ -273,7 +295,7 @@ static const char *mime_for(CFStringRef type) {
     struct { CFStringRef uti; const char *mime; } table[] = {
         {CFSTR("public.jpeg"), "image/jpeg"}, {CFSTR("public.png"), "image/png"},
         {CFSTR("org.webmproject.webp"), "image/webp"}, {CFSTR("com.compuserve.gif"), "image/gif"},
-        {CFSTR("public.heic"), "image/heic"}, {CFSTR("public.heif"), "image/heif"},
+        {CFSTR("public.heic"), "image/heif"}, {CFSTR("public.heif"), "image/heif"},
         {CFSTR("public.avif"), "image/avif"}, {CFSTR("com.microsoft.bmp"), "image/bmp"},
         {CFSTR("com.microsoft.ico"), "image/x-icon"}, {CFSTR("public.tiff"), "image/tiff"},
     };
@@ -342,9 +364,7 @@ static jlong JNICALL ng_decode(JNIEnv *env, jclass cls, jbyteArray data, jint of
     CGContextSetBlendMode(bitmap->context, format == FORMAT_RGB_565 ? kCGBlendModeNormal : kCGBlendModeCopy);
     CGContextDrawImage(bitmap->context, CGRectMake(0, 0, width, height), image);
     CGImageRelease(image);
-    if (format == FORMAT_ALPHA_8) {
-        for (size_t i = 0; i < (size_t)width * (size_t)height; i++) bitmap->pixels[i * 4] = bitmap->pixels[i * 4 + 1] = bitmap->pixels[i * 4 + 2] = 0;
-    }
+    conform_to_format(bitmap);
     return (jlong)(intptr_t)bitmap;
 }
 
@@ -420,9 +440,10 @@ static void JNICALL ng_write_raw(JNIEnv *env, jclass cls, jlong handle, jbyteArr
     case FORMAT_RGB_565:
         for (size_t i = 0; i < count; i++, p += 4) {
             uint16_t v = (uint16_t)(s[i * 2] | (s[i * 2 + 1] << 8));
-            p[0] = (uint8_t)(((v >> 11) & 0x1f) * 255 / 31);
-            p[1] = (uint8_t)(((v >> 5) & 0x3f) * 255 / 63);
-            p[2] = (uint8_t)((v & 0x1f) * 255 / 31);
+            uint32_t r5 = (v >> 11) & 0x1f, g6 = (v >> 5) & 0x3f, b5 = v & 0x1f;
+            p[0] = (uint8_t)((r5 << 3) | (r5 >> 2));
+            p[1] = (uint8_t)((g6 << 2) | (g6 >> 4));
+            p[2] = (uint8_t)((b5 << 3) | (b5 >> 2));
             p[3] = 255;
         }
         break;
@@ -505,6 +526,25 @@ static CGImageRef filtered_image(HaruBitmap *src, CGRect rect, const float *matr
     return image;
 }
 
+/// The alpha of `src`'s rect as a DeviceGray image, for CGContextClipToMask.
+static CGImageRef alpha_mask_image(HaruBitmap *src, CGRect rect) {
+    size_t width = (size_t)rect.size.width, height = (size_t)rect.size.height;
+    uint8_t *gray = malloc(width * height);
+    if (!gray) return NULL;
+    for (size_t row = 0; row < height; row++) {
+        const uint8_t *in = src->pixels + (((size_t)rect.origin.y + row) * (size_t)src->width + (size_t)rect.origin.x) * 4;
+        for (size_t col = 0; col < width; col++) gray[row * width + col] = in[col * 4 + 3];
+    }
+    CFDataRef data = CFDataCreateWithBytesNoCopy(NULL, gray, (CFIndex)(width * height), kCFAllocatorMalloc);
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceGray();
+    CGImageRef image = CGImageCreate(width, height, 8, 8, width, space, kCGImageAlphaNone, provider, NULL, false, kCGRenderingIntentDefault);
+    CGColorSpaceRelease(space);
+    CGDataProviderRelease(provider);
+    CFRelease(data);
+    return image;
+}
+
 static void JNICALL ng_draw_bitmap(JNIEnv *env, jclass cls, jlong dst_handle, jlong src_handle, jintArray src_rect, jfloatArray dst_rect,
                                    jfloatArray matrix, jfloatArray clips, jint clip_count, jintArray paint_ints, jfloatArray paint_floats,
                                    jfloatArray color_matrix) {
@@ -528,7 +568,10 @@ static void JNICALL ng_draw_bitmap(JNIEnv *env, jclass cls, jlong dst_handle, jl
     CGRect source_rect = CGRectMake(sr[0], sr[1], sr[2] - sr[0], sr[3] - sr[1]);
     if (source_rect.size.width <= 0 || source_rect.size.height <= 0) { free(clip_values); return; }
     CGImageRef image;
-    if (has_color_matrix) {
+    bool mask = src->format == FORMAT_ALPHA_8;
+    if (mask) {
+        image = alpha_mask_image(src, source_rect);
+    } else if (has_color_matrix) {
         image = filtered_image(src, source_rect, cm);
     } else {
         CGImageRef whole = CGBitmapContextCreateImage(src->context);
@@ -550,8 +593,18 @@ static void JNICALL ng_draw_bitmap(JNIEnv *env, jclass cls, jlong dst_handle, jl
         // Upright in the y-down space: draw from the rect's bottom edge, flipped back.
         CGContextTranslateCTM(dst->context, dr[0], dr[3]);
         CGContextScaleCTM(dst->context, 1, -1);
-        CGContextDrawImage(dst->context, CGRectMake(0, 0, dr[2] - dr[0], dr[3] - dr[1]), image);
+        CGRect target = CGRectMake(0, 0, dr[2] - dr[0], dr[3] - dr[1]);
+        if (mask) {
+            // Android draws ALPHA_8 bitmaps as coverage of the paint's color.
+            CGContextSetAlpha(dst->context, 1);
+            CGContextClipToMask(dst->context, target, image);
+            set_color(dst->context, (uint32_t)pi[PAINT_COLOR], true);
+            CGContextFillRect(dst->context, target);
+        } else {
+            CGContextDrawImage(dst->context, target, image);
+        }
         CGContextRestoreGState(dst->context);
+        conform_to_format(dst);
     }
     CGImageRelease(image);
     free(clip_values);
@@ -611,6 +664,7 @@ static void JNICALL ng_draw_path(JNIEnv *env, jclass cls, jlong handle, jbyteArr
         CGContextAddPath(bitmap->context, path);
         CGContextDrawPath(bitmap->context, drawing);
         CGContextRestoreGState(bitmap->context);
+        conform_to_format(bitmap);
     }
     CGPathRelease(path);
     free(v);
@@ -637,6 +691,7 @@ static void JNICALL ng_draw_color(JNIEnv *env, jclass cls, jlong handle, jint co
             CGContextFillRect(bitmap->context, all);
         }
         CGContextRestoreGState(bitmap->context);
+        conform_to_format(bitmap);
     }
     free(clip_values);
 }
@@ -747,6 +802,7 @@ static void JNICALL ng_draw_text(JNIEnv *env, jclass cls, jlong handle, jstring 
         CGContextSetTextPosition(bitmap->context, x, y);
         CTLineDraw(line, bitmap->context);
         CGContextRestoreGState(bitmap->context);
+        conform_to_format(bitmap);
     }
     if (line) CFRelease(line);
     CFRelease(font);

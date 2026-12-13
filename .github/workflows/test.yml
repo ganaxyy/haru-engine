@@ -83,7 +83,7 @@ jobs:
           sleep 2
           xcrun simctl terminate "$udid" io.github.ganaxyy.enginetest || true
           kill %1 2>/dev/null || true
-          grep -E "^\[test|^TEST|^GRAPHICS" run.log || true
+          grep -E "^\[test|^TEST|^GRAPHICS|^JS " run.log || true
           grep -q "^TEST OK" run.log
 
       - uses: actions/upload-artifact@v4

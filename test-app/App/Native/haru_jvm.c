@@ -9,6 +9,7 @@
 //          fetch(long id, byte[] meta, byte[] body), fetchCancel(long id)   registered here
 #include "haru_jvm.h"
 #include "haru_graphics.h"
+#include "haru_js.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -220,6 +221,9 @@ static void *boot_thread(void *argument) {
     // Images for extensions (BitmapFactory, Canvas) on CoreGraphics; without it they have none.
     int graphics = haru_graphics_register(env);
     if (graphics != 0 && callbacks.log) callbacks.log("Native graphics not registered; image-editing extensions may fail.");
+    // Scripts on JavaScriptCore instead of Rhino.
+    int javascript = haru_js_register(env);
+    if (javascript != 0 && callbacks.log) callbacks.log("JavaScriptCore not registered; scripts run on Rhino.");
 
     jmethodID start = (*env)->GetStaticMethodID(env, bridge, "start", "([B)Ljava/lang/String;");
     call_method = (*env)->GetStaticMethodID(env, bridge, "call", "(J[B)V");

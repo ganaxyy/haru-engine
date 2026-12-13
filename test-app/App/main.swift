@@ -126,6 +126,25 @@ func runTest() async -> Never {
     }
     if graphics["backend"] as? String != "native" { graphicsFailures += 1000 }
 
+    // app.cash.quickjs on JavaScriptCore (haru_js.c), checked by the host's QuickJs conformance suite.
+    let javascript = await step("debug.jsSelfTest") { try await core.call("debug.jsSelfTest", params: ["bench": true]) as? [String: Any] ?? [:] }
+    say("  engine \(javascript["engine"] ?? "?"): \(javascript["summary"] ?? "")")
+    var jsFailures = 0
+    for result in javascript["results"] as? [[String: Any]] ?? [] {
+        let passed = result["passed"] as? Bool
+        if passed == false && result["skipped"] as? Bool != true {
+            jsFailures += 1
+            say("  js FAIL \(result["name"] ?? "?"): \(result["detail"] ?? "")")
+        } else if let name = result["name"] as? String, name.hasPrefix("bench") || name.hasPrefix("limits") {
+            say("  js \(name): \(result["detail"] ?? result["millis"] ?? "")")
+        }
+    }
+    if javascript["engine"] as? String != "javascriptcore" { jsFailures += 1000 }
+    say("  stacks: caller \(javascript["callerStackBytes"] ?? "?") B, worker \(javascript["workerStackBytes"] ?? "?") B")
+    for timing in javascript["timings"] as? [[String: Any]] ?? [] {
+        say("  js bench \(timing["name"] ?? "?"): \(timing["millis"] ?? "?") ms x\(timing["runs"] ?? "?")")
+    }
+
     await step("repo.add") { try await core.call("repo.add", params: ["url": repoURL]) }
     let available = await step("ext.listAvailable") {
         try await core.call("ext.listAvailable", params: ["includeNsfw": true]) as? [[String: Any]] ?? []
@@ -212,6 +231,7 @@ func runTest() async -> Never {
 
     say("memory at the end: \(Int(footprintMB())) MB")
     print(graphicsFailures == 0 ? "GRAPHICS OK" : "GRAPHICS FAILED (\(graphicsFailures))")
+    print(jsFailures == 0 ? "JS OK" : "JS FAILED (\(jsFailures))")
     print("TEST OK")
     exit(0)
 }
