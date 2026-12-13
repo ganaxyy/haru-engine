@@ -1,0 +1,33 @@
+name: EngineTest
+options:
+  bundleIdPrefix: io.github.ganaxyy
+  deploymentTarget:
+    iOS: "26.0"
+targets:
+  EngineTest:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: vendor/haru-engine/jre
+        type: folder
+        buildPhase: resources
+      - path: vendor/haru-engine/host
+        type: folder
+        buildPhase: resources
+    configFiles:
+      Debug: vendor/engine.xcconfig
+      Release: vendor/engine.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.ganaxyy.enginetest
+        SWIFT_VERSION: "5.0"
+        SWIFT_STRICT_CONCURRENCY: minimal
+        SWIFT_OBJC_BRIDGING_HEADER: App/Native/Bridging-Header.h
+        HEADER_SEARCH_PATHS: $(inherited) $(HARU_ENGINE_HEADERS)
+        OTHER_LDFLAGS: $(inherited) $(HARU_ENGINE_LDFLAGS)
+        DEAD_CODE_STRIPPING: "NO"
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        GENERATE_INFOPLIST_FILE: "YES"
+        INFOPLIST_KEY_UILaunchScreen_Generation: "YES"

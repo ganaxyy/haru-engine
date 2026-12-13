@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    paths-ignore: ['test-app/**', '.github/workflows/test.yml', 'README.md']
 
 permissions:
   contents: write

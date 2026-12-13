@@ -1,0 +1,88 @@
+name: Test engine in the simulator
+
+on:
+  workflow_dispatch:
+    inputs:
+      extension:
+        description: Package of the extension to test
+        default: eu.kanade.tachiyomi.extension.all.mangadex
+      lang:
+        description: Source language to test
+        default: en
+  push:
+    branches: [main]
+    paths: ['test-app/**', '.github/workflows/test.yml']
+  workflow_run:
+    workflows: [Build engine]
+    types: [completed]
+
+jobs:
+  simulator:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Fetch the latest simulator engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: test-app
+        run: |
+          mkdir -p vendor
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern 'haru-engine-iossim-arm64.tar.gz' --dir vendor
+          tar -xzf vendor/haru-engine-iossim-arm64.tar.gz -C vendor
+          cat vendor/haru-engine/VERSION
+          flags="$(sed 's#lib/libopenj9\.a#$(SRCROOT)/vendor/haru-engine/lib/libopenj9.a#' vendor/haru-engine/link-flags.txt)"
+          {
+            echo 'HARU_ENGINE_HEADERS = $(SRCROOT)/vendor/haru-engine/include'
+            echo "HARU_ENGINE_LDFLAGS = $flags"
+          } > vendor/engine.xcconfig
+          cat vendor/engine.xcconfig
+
+      - name: Build the test app
+        working-directory: test-app
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          set -o pipefail
+          xcodebuild -project EngineTest.xcodeproj -scheme EngineTest -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES -quiet build 2>&1 | tee build.log
+
+      - name: Run it in the simulator
+        working-directory: test-app
+        env:
+          SIMCTL_CHILD_TEST_EXTENSION: ${{ github.event.inputs.extension || 'eu.kanade.tachiyomi.extension.all.mangadex' }}
+          SIMCTL_CHILD_TEST_LANG: ${{ github.event.inputs.lang || 'en' }}
+        run: |
+          udid="$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          for runtime in sorted(devices, reverse=True):
+              if "iOS" not in runtime: continue
+              for d in devices[runtime]:
+                  if d["name"].startswith("iPhone"):
+                      print(d["udid"]); sys.exit()
+          ')"
+          echo "simulator $udid"
+          xcrun simctl boot "$udid" || true
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" build/Build/Products/Debug-iphonesimulator/EngineTest.app
+          set +e
+          xcrun simctl launch --console-pty --terminate-running-process "$udid" io.github.ganaxyy.enginetest 2>&1 | tee run.log
+          set -e
+          grep -q "TEST OK" run.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-logs
+          path: |
+            test-app/build.log
+            test-app/run.log
+          if-no-files-found: ignore
